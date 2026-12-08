@@ -1,0 +1,502 @@
+openapi: 3.0.3
+info:
+  title: Cleaning Company Management API
+  version: 1.0.0
+  description: REST API для управления заказами, клиентами, пользователями и складом.
+servers:
+  - url: /api
+    description: Текущий HTTPS origin
+tags:
+  - name: Auth
+  - name: Orders
+  - name: Clients
+  - name: Inventory
+  - name: Users
+  - name: Reports
+  - name: Role approvals
+paths:
+  /health:
+    get:
+      tags: [Reports]
+      summary: Проверка состояния API
+      responses:
+        "200": { description: API доступно }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Вход и создание серверной сессии
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        "200": { description: Вход выполнен; сессия установлена в HttpOnly cookie }
+        "401": { description: Неверные учётные данные }
+        "429": { description: Слишком много попыток входа }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Создать аккаунт; запрос роли manager/admin остаётся на аппрув CEO
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegistrationInput" }
+      responses:
+        "201": { description: Аккаунт клинера создан, сессия установлена; при повышении заявка ожидает CEO }
+        "409": { description: Логин уже занят }
+        "429": { description: Слишком много попыток регистрации }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Текущий пользователь
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Профиль и роль }
+        "401": { description: Нет активной сессии }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Выход и отзыв сессии
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        "200": { description: Сессия завершена }
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Смена пароля
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword, confirmPassword]
+              properties:
+                currentPassword: { type: string, format: password }
+                newPassword: { type: string, minLength: 12, format: password }
+                confirmPassword: { type: string, minLength: 12, format: password }
+      responses:
+        "200": { description: Пароль обновлён }
+        "400": { description: Пароли не совпадают или текущий пароль неверен }
+  /auth/profile:
+    patch:
+      tags: [Auth]
+      summary: Изменить ФИО текущего пользователя
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName]
+              properties:
+                fullName: { type: string, minLength: 1, maxLength: 160 }
+      responses:
+        "200": { description: ФИО обновлено }
+  /role-requests:
+    get:
+      tags: [Role approvals]
+      summary: Очередь заявок (только CEO)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected, all] } }
+      responses:
+        "200": { description: Заявки на повышение }
+        "403": { description: Доступ только CEO }
+    post:
+      tags: [Role approvals]
+      summary: Запросить повышение роли (клинер)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestedRole]
+              properties:
+                requestedRole: { type: string, enum: [manager, admin] }
+      responses:
+        "201": { description: Заявка отправлена; роль остаётся cleaner }
+        "409": { description: Уже есть ожидающая заявка }
+  /role-requests/{id}/approve:
+    post:
+      tags: [Role approvals]
+      summary: Одобрить заявку и повысить роль пользователя (только CEO)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Роль повышена, сессии пользователя отозваны }
+        "403": { description: Доступ только CEO }
+  /role-requests/{id}/reject:
+    post:
+      tags: [Role approvals]
+      summary: Отклонить заявку; пользователь остаётся клинером (только CEO)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 500 }
+      responses:
+        "200": { description: Заявка отклонена }
+  /clients:
+    get:
+      tags: [Clients]
+      summary: Список клиентов (менеджер/администратор)
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Список активных клиентов }
+    post:
+      tags: [Clients]
+      summary: Создать карточку клиента
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "201": { description: Клиент создан }
+  /clients/{id}:
+    put:
+      tags: [Clients]
+      summary: Изменить карточку клиента
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "200": { description: Клиент изменён }
+    delete:
+      tags: [Clients]
+      summary: Архивировать клиента
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Клиент архивирован }
+  /orders:
+    get:
+      tags: [Orders]
+      summary: Заказы (клинер видит только назначенные ему)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string, enum: [today, week, all] } }
+      responses:
+        "200": { description: Список заказов }
+    post:
+      tags: [Orders]
+      summary: Создать заказ (менеджер/администратор)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderInput" }
+      responses:
+        "201": { description: Заказ создан; цена рассчитана по тарифу за м² }
+  /orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Детали заказа; клинеру доступен только его заказ
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Детали заказа }
+        "404": { description: Заказ отсутствует или недоступен }
+  /orders/{id}/assign:
+    post:
+      tags: [Orders]
+      summary: Назначить клинера и проверить пересечение расписания
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cleanerId]
+              properties:
+                cleanerId: { type: integer, format: int64 }
+      responses:
+        "200": { description: Исполнитель назначен }
+        "409": { description: Пересечение расписания }
+  /orders/{id}/status:
+    patch:
+      tags: [Orders]
+      summary: Изменить статус заказа
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [new, assigned, on_the_way, in_progress, completed, cancelled] }
+      responses:
+        "200": { description: Статус изменён }
+  /orders/{id}/consumption:
+    post:
+      tags: [Orders]
+      summary: Списать расходники по заказу
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [itemId, quantity]
+                    properties:
+                      itemId: { type: integer, format: int64 }
+                      quantity: { type: number, minimum: 0.001 }
+      responses:
+        "200": { description: Расходники списаны; остатки обновлены транзакционно }
+        "409": { description: Недостаточно остатков }
+  /cleaners:
+    get:
+      tags: [Orders]
+      summary: Активные клинеры для назначения заказов
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Список клинеров }
+  /inventory:
+    get:
+      tags: [Inventory]
+      summary: Остатки склада
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Список позиций и отметка низкого остатка }
+    post:
+      tags: [Inventory]
+      summary: Создать позицию склада (менеджер/администратор)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InventoryInput" }
+      responses:
+        "201": { description: Позиция создана }
+  /inventory/{id}/adjust:
+    post:
+      tags: [Inventory]
+      summary: Приход или корректировка остатка
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta, reason]
+              properties:
+                delta: { type: number, minimum: -100000, maximum: 100000 }
+                reason: { type: string, minLength: 2, maxLength: 500 }
+      responses:
+        "200": { description: Остаток скорректирован }
+  /inventory/{id}:
+    put:
+      tags: [Inventory]
+      summary: Изменить карточку позиции и порог минимального запаса
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, category, unit, minQuantity]
+              properties:
+                name: { type: string, maxLength: 160 }
+                category: { type: string, enum: [chemical, equipment, other] }
+                unit: { type: string, maxLength: 30 }
+                minQuantity: { type: number, minimum: 0 }
+      responses:
+        "200": { description: Позиция изменена }
+  /inventory/movements:
+    get:
+      tags: [Inventory]
+      summary: История движений склада (менеджер/администратор)
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: История приходов и списаний }
+  /users:
+    get:
+      tags: [Users]
+      summary: Пользователи (администратор)
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Пользователи без хешей паролей }
+    post:
+      tags: [Users]
+      summary: Создать пользователя с обязательной сменой временного пароля
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserInput" }
+      responses:
+        "201": { description: Пользователь создан; временный пароль показывается один раз }
+  /users/{id}/active:
+    patch:
+      tags: [Users]
+      summary: Заблокировать или разблокировать пользователя
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [active]
+              properties:
+                active: { type: boolean }
+      responses:
+        "200": { description: Статус аккаунта изменён }
+  /users/{id}/role:
+    patch:
+      tags: [Users]
+      summary: Изменить роль пользователя
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [admin, manager, cleaner] }
+      responses:
+        "200": { description: Роль изменена }
+  /users/{id}/reset-password:
+    post:
+      tags: [Users]
+      summary: Сбросить пароль и отозвать действующие сессии пользователя
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Одноразовый временный пароль }
+  /stats:
+    get:
+      tags: [Reports]
+      summary: Статистика заказов, клиентов и склада
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Сводная статистика }
+  /audit:
+    get:
+      tags: [Reports]
+      summary: Журнал действий (администратор)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 300 } }
+      responses:
+        "200": { description: Последние события аудита }
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: CLEANING_SESSION
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+  schemas:
+    ClientInput:
+      type: object
+      required: [kind, name, phone, address]
+      properties:
+        kind: { type: string, enum: [private, business] }
+        name: { type: string, maxLength: 160 }
+        phone: { type: string, maxLength: 50 }
+        email: { type: string, format: email, maxLength: 254 }
+        address: { type: string, maxLength: 300 }
+        notes: { type: string, maxLength: 2000 }
+    OrderInput:
+      type: object
+      required: [clientId, serviceType, scheduledAt, durationMinutes, areaSqm]
+      properties:
+        clientId: { type: integer, format: int64 }
+        cleanerId: { type: integer, format: int64, nullable: true }
+        serviceType: { type: string, enum: [standard, deep, after_repair] }
+        scheduledAt: { type: string, format: date-time }
+        durationMinutes: { type: integer, minimum: 30, maximum: 1440 }
+        areaSqm: { type: number, minimum: 0.001 }
+        address: { type: string, maxLength: 300 }
+        specialRequests: { type: string, maxLength: 2000 }
+        estimatedPrice: { type: number, minimum: 0 }
+    InventoryInput:
+      type: object
+      required: [name, category, unit]
+      properties:
+        name: { type: string, maxLength: 160 }
+        category: { type: string, enum: [chemical, equipment, other] }
+        unit: { type: string, maxLength: 30 }
+        quantity: { type: number, minimum: 0 }
+        minQuantity: { type: number, minimum: 0 }
+    UserInput:
+      type: object
+      required: [username, fullName, role]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 80 }
+        fullName: { type: string, maxLength: 160 }
+        role: { type: string, enum: [admin, manager, cleaner] }
+        password: { type: string, minLength: 12, maxLength: 128, format: password }
+    RegistrationInput:
+      type: object
+      required: [username, fullName, password, confirmPassword, requestedRole]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 80 }
+        fullName: { type: string, maxLength: 160 }
+        password: { type: string, minLength: 12, maxLength: 128, format: password }
+        confirmPassword: { type: string, minLength: 12, maxLength: 128, format: password }
+        requestedRole: { type: string, enum: [cleaner, manager, admin] }
