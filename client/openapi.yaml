@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: Cleaning Company Management API
+  title: CuperCleaner API
   version: 1.0.0
   description: REST API для управления заказами, клиентами, пользователями и складом.
 servers:
@@ -195,6 +195,27 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Клиент архивирован }
+  /clients/{id}/restore:
+    post:
+      tags: [Clients]
+      summary: Восстановить архивную карточку клиента
+      description: Доступно менеджеру, администратору и CEO; история заказов сохраняется.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Клиент восстановлен }
+        "404": { description: Архивная карточка не найдена }
+  /clients/{id}/restore:
+    post:
+      tags: [Clients]
+      summary: Восстановить архивную карточку клиента (менеджер/администратор/CEO)
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Клиент восстановлен; заказы и история сохранены }
+        "404": { description: Архивная карточка не найдена }
   /orders:
     get:
       tags: [Orders]
@@ -289,6 +310,62 @@ paths:
       responses:
         "200": { description: Расходники списаны; остатки обновлены транзакционно }
         "409": { description: Недостаточно остатков }
+  /orders/{id}/notes:
+    get:
+      tags: [Orders]
+      summary: История примечаний к заказу
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Примечания с автором и временем создания }
+        "404": { description: Заказ отсутствует или недоступен клинеру }
+    post:
+      tags: [Orders]
+      summary: Добавить отчёт клинера или оценку качества после завершения уборки
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 2, maxLength: 3000 }
+      responses:
+        "201": { description: Примечание добавлено }
+        "409": { description: Заказ ещё не завершён }
+  /orders/{id}/notes:
+    get:
+      tags: [Orders]
+      summary: История примечаний к завершённому заказу
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Примечания с автором и временем создания }
+        "404": { description: Заказ отсутствует или недоступен клинеру }
+    post:
+      tags: [Orders]
+      summary: Добавить отчёт клинера или оценку менеджера после завершения уборки
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 2, maxLength: 3000 }
+      responses:
+        "201": { description: Примечание добавлено в историю заказа }
+        "409": { description: Заказ ещё не завершён }
   /cleaners:
     get:
       tags: [Orders]
@@ -314,6 +391,30 @@ paths:
             schema: { $ref: "#/components/schemas/InventoryInput" }
       responses:
         "201": { description: Позиция создана }
+  /inventory/analytics:
+    get:
+      tags: [Inventory]
+      summary: Гистограмма списаний по позициям склада за период
+      description: Все отрицательные движения, включая списания по заказам и со склада; положительные поступления исключены. Каждая позиция отображается в своей единице измерения.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [day, week, month, year], default: week } }
+        - { name: anchor, in: query, description: Дата внутри выбранного периода (YYYY-MM-DD), schema: { type: string, format: date } }
+        - { name: itemIds, in: query, description: Необязательный список ID через запятую; пустое значение означает все позиции., schema: { type: string } }
+      responses:
+        "200": { description: Значения списаний, сгруппированные по времени и позиции }
+  /inventory/analytics:
+    get:
+      tags: [Inventory]
+      summary: Количество расходников, списанных по заказам, в выбранном периоде
+      description: Поступления и ручные корректировки не входят в расход; объёмы разных единиц не суммируются.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [day, week, month, year], default: week } }
+        - { name: anchor, in: query, description: Дата внутри выбранного периода, формат YYYY-MM-DD, schema: { type: string, format: date } }
+        - { name: itemIds, in: query, description: Список ID через запятую; отсутствие параметра означает все позиции, schema: { type: string } }
+      responses:
+        "200": { description: Серии расходов по позиции и временным интервалам }
   /inventory/{id}/adjust:
     post:
       tags: [Inventory]

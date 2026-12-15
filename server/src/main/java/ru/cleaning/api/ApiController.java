@@ -18,16 +18,22 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.time.temporal.TemporalAdjusters;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ApiController {
@@ -474,10 +480,16 @@ public final class ApiController {
         List<String> path = request.path();
 
         if (path.size() == 1 && request.method().equals("GET")) {
+            String archivedFilter = request.query().getOrDefault("archived", "false");
+            if (!Set.of("true", "false").contains(archivedFilter)) {
+                throw new ApiException(400, "Параметр archived должен быть true или false");
+            }
+            String archiveCondition = archivedFilter.equals("true")
+                    ? "archived_at IS NOT NULL" : "archived_at IS NULL";
             return ok(query("""
                     SELECT id, kind, name, phone, email, address, notes, created_at, updated_at
-                    FROM client WHERE archived_at IS NULL ORDER BY name LIMIT 500
-                    """, ps -> {}));
+                    FROM client WHERE
+                    """ + archiveCondition + " ORDER BY name LIMIT 500", ps -> {}));
         }
         if (path.size() == 1 && request.method().equals("POST")) {
             validateMutation(request, user);
@@ -536,6 +548,17 @@ public final class ApiController {
             audit(user.id(), "client_archived", "client", id, request, "");
             return ok(Map.of("ok", true));
         }
+        if (path.size() == 3 && path.get(2).equals("restore") && request.method().equals("POST")) {
+            validateMutation(request, user);
+            long id = pathId(path.get(1));
+            int changed = execute("""
+                    UPDATE client SET archived_at=NULL, updated_at=NOW()
+                    WHERE id=? AND archived_at IS NOT NULL
+                    """, ps -> ps.setLong(1, id));
+            if (changed == 0) throw new ApiException(404, "Архивная карточка клиента не найдена");
+            audit(user.id(), "client_restored", "client", id, request, "");
+            return ok(Map.of("ok", true));
+        }
         throw new ApiException(404, "Маршрут не найден");
     }
 
@@ -567,6 +590,26 @@ public final class ApiController {
             Map<String, Object> order = getOrder(id);
             requireOrderAccess(user, order);
             return ok(order);
+        }
+        if (path.size() == 3 && path.get(2).equals("notes") && request.method().equals("GET")) {
+            long orderId = pathId(path.get(1));
+            Map<String, Object> order = getOrder(orderId);
+            requireOrderAccess(user, order);
+            return ok(query("""
+                    SELECT n.id, n.order_id AS "orderId", n.kind, n.content,
+                           n.created_at AS "createdAt",
+                           COALESCE(u.full_name, 'Пользователь удалён') AS "authorName"
+                    FROM order_note n
+                    LEFT JOIN app_user u ON u.id=n.author_user_id
+                    WHERE n.order_id=?
+                    ORDER BY n.created_at, n.id
+                    """, ps -> ps.setLong(1, orderId)));
+        }
+        if (path.size() == 3 && path.get(2).equals("notes") && request.method().equals("POST")) {
+            validateMutation(request, user);
+            long orderId = pathId(path.get(1));
+            long noteId = addOrderNote(orderId, request, user);
+            return new Response(201, Map.of("id", noteId));
         }
         if (path.size() == 3 && path.get(2).equals("assign") && request.method().equals("POST")) {
             requireRole(user, "manager", "admin", "ceo");
@@ -847,6 +890,42 @@ public final class ApiController {
         }
     }
 
+    private long addOrderNote(long orderId, Request request, AuthUser author) {
+        Map<String, Object> order = getOrder(orderId);
+        requireOrderAccess(author, order);
+        if (!"completed".equals(order.get("status"))) {
+            throw new ApiException(409, "Примечания можно добавлять после завершения уборки");
+        }
+        String kind;
+        if (author.role().equals("cleaner")) {
+            kind = "cleaner_report";
+        } else {
+            requireRole(author, "manager", "admin", "ceo");
+            kind = "quality_review";
+        }
+        String content = requiredString(request.body(), "content", 2, 3000);
+        long id;
+        try (Connection connection = database.connection();
+             PreparedStatement insert = connection.prepareStatement("""
+                     INSERT INTO order_note(order_id, author_user_id, kind, content)
+                     VALUES (?, ?, ?, ?)
+                     RETURNING id
+                     """)) {
+            insert.setLong(1, orderId);
+            insert.setLong(2, author.id());
+            insert.setString(3, kind);
+            insert.setString(4, content);
+            try (ResultSet rs = insert.executeQuery()) {
+                rs.next();
+                id = rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw databaseError(e);
+        }
+        audit(author.id(), "order_note_added", "order", orderId, request, kind);
+        return id;
+    }
+
     private Map<String, Object> getOrder(long id) {
         List<Map<String, Object>> rows = query("""
                 SELECT o.id, o.client_id AS "clientId", o.cleaner_id AS "cleanerId",
@@ -878,6 +957,9 @@ public final class ApiController {
         AuthUser user = requireUser(request, false);
         requireRole(user, "manager", "admin", "ceo", "cleaner");
         List<String> path = request.path();
+        if (path.size() == 2 && path.get(1).equals("analytics") && request.method().equals("GET")) {
+            return inventoryAnalytics(request);
+        }
         if (path.size() == 1 && request.method().equals("GET")) {
             return ok(query("""
                     SELECT id, name, category, unit, quantity, min_quantity AS "minQuantity",
@@ -964,6 +1046,87 @@ public final class ApiController {
                     """, ps -> ps.setInt(1, limit)));
         }
         throw new ApiException(404, "Маршрут не найден");
+    }
+
+    private Response inventoryAnalytics(Request request) {
+        String period = request.query().getOrDefault("period", "week");
+        if (!Set.of("day", "week", "month", "year").contains(period)) {
+            throw new ApiException(400, "Период должен быть day, week, month или year");
+        }
+        LocalDate anchor;
+        try {
+            anchor = LocalDate.parse(request.query().getOrDefault(
+                    "anchor", LocalDate.now(ZoneId.of(config.timezone())).toString()));
+        } catch (RuntimeException e) {
+            throw new ApiException(400, "Дата периода должна быть в формате YYYY-MM-DD");
+        }
+        ZoneId zone = ZoneId.of(config.timezone());
+        ZonedDateTime start;
+        ZonedDateTime end;
+        String bucket;
+        switch (period) {
+            case "day" -> {
+                start = anchor.atStartOfDay(zone);
+                end = start.plusDays(1);
+                bucket = "hour";
+            }
+            case "week" -> {
+                start = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay(zone);
+                end = start.plusWeeks(1);
+                bucket = "day";
+            }
+            case "month" -> {
+                start = anchor.withDayOfMonth(1).atStartOfDay(zone);
+                end = start.plusMonths(1);
+                bucket = "day";
+            }
+            case "year" -> {
+                start = anchor.withDayOfYear(1).atStartOfDay(zone);
+                end = start.plusYears(1);
+                bucket = "month";
+            }
+            default -> throw new ApiException(400, "Некорректный период");
+        }
+
+        List<Long> itemIds = parseItemIds(request.query().get("itemIds"));
+        String itemFilter = itemIds.isEmpty() ? "" : " AND m.item_id IN ("
+                + String.join(",", java.util.Collections.nCopies(itemIds.size(), "?")) + ")";
+        String sql = """
+                SELECT date_trunc(?, m.created_at) AS bucket,
+                       i.id AS "itemId", i.name AS "itemName", i.unit,
+                       SUM(-m.delta) AS quantity
+                FROM inventory_movement m
+                JOIN inventory_item i ON i.id=m.item_id
+                WHERE m.delta<0
+                  AND m.created_at>=CAST(? AS TIMESTAMPTZ)
+                  AND m.created_at<CAST(? AS TIMESTAMPTZ)
+                """ + itemFilter + """
+                GROUP BY bucket, i.id, i.name, i.unit
+                ORDER BY bucket, i.name
+                LIMIT 5000
+                """;
+        List<Map<String, Object>> rows = query(sql, ps -> {
+            ps.setString(1, bucket);
+            ps.setTimestamp(2, Timestamp.from(start.toInstant()));
+            ps.setTimestamp(3, Timestamp.from(end.toInstant()));
+            for (int i = 0; i < itemIds.size(); i++) ps.setLong(4 + i, itemIds.get(i));
+        });
+        return ok(Map.of(
+                "period", period,
+                "anchor", anchor.toString(),
+                "bucket", bucket,
+                "start", start.toInstant().toString(),
+                "end", end.toInstant().toString(),
+                "rows", rows));
+    }
+
+    private List<Long> parseItemIds(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        String[] parts = raw.split(",");
+        if (parts.length > 50) throw new ApiException(400, "Можно выбрать не более 50 позиций");
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        for (String part : parts) ids.add(pathId(part.trim()));
+        return List.copyOf(ids);
     }
 
     private void adjustInventory(long itemId, Request request, AuthUser user) {

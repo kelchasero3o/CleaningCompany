@@ -3,7 +3,12 @@
 
   const app = document.getElementById("app");
   const toast = document.getElementById("toast");
-  const state = { user: null, view: "dashboard", status: "", scope: "week", busy: false };
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const state = {
+    user: null, view: "dashboard", status: "", scope: "week", busy: false,
+    clientArchiveView: false,
+    inventoryAnalytics: { period: "week", anchor: today, itemIds: [] }
+  };
   const roleNames = { ceo: "CEO", admin: "Администратор", manager: "Менеджер", cleaner: "Клинер" };
   const viewNames = {
     dashboard: "Обзор", orders: "Заказы", clients: "Клиенты", inventory: "Склад",
@@ -93,7 +98,7 @@
     app.innerHTML = `
       <main class="login-wrap">
         <section class="login-card">
-          <div class="brand"><span class="brand-mark">Ч</span><div>Чистый план<small>Управление клининговой компанией</small></div></div>
+          <div class="brand"><img class="brand-logo" src="/assets/CuperCleaner.png" alt=""><div>CuperCleaner<small>Управление клининговой компанией</small></div></div>
           <h1>${registering ? "Регистрация" : "Войти в систему"}</h1>
           <p>${registering ? "Создайте аккаунт сотрудника" : "Рабочее пространство команды"}</p>
           ${message ? `<div class="notice">${escapeHtml(message)}</div>` : ""}
@@ -140,7 +145,7 @@
       </button>`).join("");
     app.innerHTML = `
       <header class="app-header">
-        <div class="brand"><span class="brand-mark">Ч</span><div>Чистый план<small>Операционная панель</small></div></div>
+        <div class="brand"><img class="brand-logo" src="/assets/CuperCleaner.png" alt=""><div>CuperCleaner<small>Операционная панель</small></div></div>
         <div class="header-right">
           <div class="user-chip"><strong>${escapeHtml(state.user.fullName)}</strong><span>${escapeHtml(roleNames[state.user.role])}</span></div>
           <button class="button button-secondary button-small" type="button" data-action="logout">Выйти</button>
@@ -279,7 +284,15 @@
         <td>${escapeHtml(serviceNames[order.serviceType] || order.serviceType)}<span class="secondary-cell">${escapeHtml(money(order.estimatedPrice))}</span></td>
         <td>${assignment}</td>
         <td>${statusControl}</td>
-        <td><details class="details-row"><summary>Подробнее</summary><div class="details-content"><strong>Адрес:</strong> ${escapeHtml(order.address)}\n<strong>Пожелания:</strong> ${escapeHtml(order.specialRequests || "—")}</div></details>${consumption}</td>
+        <td>
+          <details class="details-row"><summary>Подробнее</summary><div class="details-content"><strong>Адрес:</strong> ${escapeHtml(order.address)}\n<strong>Пожелания:</strong> ${escapeHtml(order.specialRequests || "—")}</div></details>
+          <details class="order-notes-details"><summary>Примечания об уборке</summary>
+            <button class="button button-secondary button-small" type="button" data-action="load-order-notes"
+              data-id="${escapeHtml(order.id)}" data-status="${escapeHtml(order.status)}">Показать историю и добавить примечание</button>
+            <div class="order-notes-panel" id="order-notes-${escapeHtml(order.id)}"></div>
+          </details>
+          ${consumption}
+        </td>
       </tr>`;
     }).join("");
     return `${heading("Заказы", "Расписание, исполнители и ход выполнения работ.", `<a class="button button-secondary button-small" href="/api-docs.html">REST API</a>`)}
@@ -291,24 +304,55 @@
       </table></div></section>`;
   }
 
+  async function loadOrderNotes(orderId, orderStatus) {
+    const target = document.getElementById(`order-notes-${orderId}`);
+    if (!target) return;
+    target.innerHTML = '<p class="muted small">Загружаем примечания…</p>';
+    const notes = await api(`/orders/${orderId}/notes`);
+    const items = notes.map(note => `<article class="order-note">
+      <div class="order-note-heading">
+        <strong>${note.kind === "cleaner_report" ? "Отчёт клинера" : "Оценка менеджера"}</strong>
+        <span>${escapeHtml(note.authorName)} · ${escapeHtml(dateTime(note.createdAt))}</span>
+      </div>
+      <p>${escapeHtml(note.content)}</p>
+    </article>`).join("");
+    const canAdd = orderStatus === "completed" &&
+      ["cleaner", "manager", "admin", "ceo"].includes(state.user.role);
+    const form = canAdd ? `<form data-form="order-note" data-id="${escapeHtml(orderId)}"
+        data-status="${escapeHtml(orderStatus)}" class="order-note-form">
+        <label for="order-note-${escapeHtml(orderId)}">${state.user.role === "cleaner" ? "Что было сделано?" : "Оценка работы клинера"}</label>
+        <textarea id="order-note-${escapeHtml(orderId)}" name="content" required minlength="2" maxlength="3000"></textarea>
+        <button class="button button-secondary button-small" type="submit">Добавить примечание</button>
+      </form>` : orderStatus === "completed"
+        ? '<p class="field-help">Для добавления примечаний недостаточно прав.</p>'
+        : '<p class="field-help">Примечания можно добавлять после завершения уборки.</p>';
+    target.innerHTML = `${items || '<p class="muted small">Примечаний пока нет.</p>'}${form}`;
+  }
+
   async function clientsPage() {
-    const clients = await api("/clients");
+    const archived = state.clientArchiveView;
+    const clients = await api(`/clients?archived=${archived}`);
     const cards = clients.map(c => `<article class="client-card">
       <h3>${escapeHtml(c.name)} <span class="role-pill">${c.kind === "business" ? "Компания" : "Частное лицо"}</span></h3>
       <p>${escapeHtml(c.phone)}${c.email ? ` · ${escapeHtml(c.email)}` : ""}</p><p>${escapeHtml(c.address)}</p>
       ${c.notes ? `<p>${escapeHtml(c.notes)}</p>` : ""}
-      <details><summary>Изменить карточку</summary><form data-form="client-edit" data-id="${escapeHtml(c.id)}" class="form-grid client-edit">
-        <div class="field"><label>Тип</label><select name="kind"><option value="private" ${c.kind === "private" ? "selected" : ""}>Частное лицо</option><option value="business" ${c.kind === "business" ? "selected" : ""}>Компания</option></select></div>
-        <div class="field"><label>Имя / компания</label><input name="name" value="${escapeHtml(c.name)}" required maxlength="160"></div>
-        <div class="field"><label>Телефон</label><input name="phone" value="${escapeHtml(c.phone)}" required maxlength="50"></div>
-        <div class="field"><label>Email</label><input name="email" type="email" value="${escapeHtml(c.email || "")}" maxlength="254"></div>
-        <div class="field span-2"><label>Адрес</label><input name="address" value="${escapeHtml(c.address)}" required maxlength="300"></div>
-        <div class="field span-2"><label>Заметки</label><textarea name="notes" maxlength="2000">${escapeHtml(c.notes || "")}</textarea></div>
-        <div class="form-actions span-2"><button class="button button-primary button-small" type="submit">Сохранить</button><button class="button button-danger button-small" type="button" data-action="archive-client" data-id="${escapeHtml(c.id)}">Архивировать</button></div>
-      </form></details>
+      ${archived
+        ? `<button class="button button-primary button-small" type="button" data-action="restore-client" data-id="${escapeHtml(c.id)}">Восстановить</button>`
+        : `<details><summary>Изменить карточку</summary><form data-form="client-edit" data-id="${escapeHtml(c.id)}" class="form-grid client-edit">
+          <div class="field"><label>Тип</label><select name="kind"><option value="private" ${c.kind === "private" ? "selected" : ""}>Частное лицо</option><option value="business" ${c.kind === "business" ? "selected" : ""}>Компания</option></select></div>
+          <div class="field"><label>Имя / компания</label><input name="name" value="${escapeHtml(c.name)}" required maxlength="160"></div>
+          <div class="field"><label>Телефон</label><input name="phone" value="${escapeHtml(c.phone)}" required maxlength="50"></div>
+          <div class="field"><label>Email</label><input name="email" type="email" value="${escapeHtml(c.email || "")}" maxlength="254"></div>
+          <div class="field span-2"><label>Адрес</label><input name="address" value="${escapeHtml(c.address)}" required maxlength="300"></div>
+          <div class="field span-2"><label>Заметки</label><textarea name="notes" maxlength="2000">${escapeHtml(c.notes || "")}</textarea></div>
+          <div class="form-actions span-2"><button class="button button-primary button-small" type="submit">Сохранить</button><button class="button button-danger button-small" type="button" data-action="archive-client" data-id="${escapeHtml(c.id)}">Архивировать</button></div>
+        </form></details>`}
     </article>`).join("");
-    return `${heading("Клиенты", "Карточки частных клиентов и организаций.")}
-      <details class="accordion"><summary>＋ Добавить клиента</summary><div class="accordion-content">
+    const archiveTabs = `<div class="toolbar archive-tabs" role="group" aria-label="Состояние клиентов">
+      <button class="button ${archived ? "button-secondary" : "button-primary"} button-small" type="button" data-action="client-view-active">Активные</button>
+      <button class="button ${archived ? "button-primary" : "button-secondary"} button-small" type="button" data-action="client-view-archived">Архив</button>
+    </div>`;
+    const createForm = !archived ? `<details class="accordion"><summary>＋ Добавить клиента</summary><div class="accordion-content">
         <form data-form="client-create" class="form-grid">
           <div class="field"><label>Тип клиента</label><select name="kind"><option value="private">Частное лицо</option><option value="business">Компания</option></select></div>
           <div class="field"><label>Имя / компания</label><input name="name" required maxlength="160"></div>
@@ -318,14 +362,75 @@
           <div class="field span-2"><label>Заметки</label><textarea name="notes" maxlength="2000"></textarea></div>
           <div class="form-actions span-2"><button class="button button-primary" type="submit">Создать карточку</button></div>
         </form></div></details>
-      ${cards ? `<div class="client-list">${cards}</div>` : emptyState("Клиентов пока нет", "Добавьте первую карточку клиента.")}`;
+      ` : "";
+    return `${heading(archived ? "Архив клиентов" : "Клиенты", archived ? "Архивированные карточки можно восстановить без потери истории заказов." : "Карточки частных клиентов и организаций.")}
+      ${archiveTabs}${createForm}
+      ${cards ? `<div class="client-list">${cards}</div>` : emptyState(archived ? "Архив пуст" : "Клиентов пока нет", archived ? "Архивированные карточки появятся здесь." : "Добавьте первую карточку клиента.")}`;
+  }
+
+  function analyticsBucketLabel(value, period) {
+    const date = new Date(value);
+    if (Number.isNaN(date.valueOf())) return "—";
+    if (period === "day") {
+      return new Intl.DateTimeFormat("ru-RU", { hour: "2-digit" }).format(date);
+    }
+    if (period === "year") {
+      return new Intl.DateTimeFormat("ru-RU", { month: "short" }).format(date);
+    }
+    return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit" }).format(date);
+  }
+
+  function renderInventoryAnalytics(data) {
+    const rows = data.rows || [];
+    if (!rows.length) {
+      return emptyState("Списаний за выбранный период нет", "Выберите другой период или позиции склада.");
+    }
+    const grouped = new Map();
+    for (const row of rows) {
+      const key = String(row.itemId);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(row);
+    }
+    return [...grouped.values()].map(itemRows => {
+      const item = itemRows[0];
+      const max = Math.max(...itemRows.map(row => Number(row.quantity)), 0);
+      const bars = itemRows.map(row => {
+        const quantity = Number(row.quantity);
+        const height = max > 0 ? Math.max(2, Math.round(78 * quantity / max)) : 0;
+        const y = 88 - height;
+        const label = analyticsBucketLabel(row.bucket, data.period);
+        const formatted = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 }).format(quantity);
+        return `<div class="bar-column" title="${escapeHtml(label)} — ${escapeHtml(formatted)} ${escapeHtml(item.unit)}">
+          <span class="bar-value">${escapeHtml(formatted)}</span>
+          <svg class="bar-svg" viewBox="0 0 48 116" role="img" aria-label="${escapeHtml(label)}: ${escapeHtml(formatted)} ${escapeHtml(item.unit)}">
+            <line x1="3" y1="89" x2="45" y2="89" stroke="#dbe4f3" stroke-width="1"></line>
+            <rect x="11" y="${y}" width="26" height="${height}" rx="4" fill="#0c53e0"></rect>
+            <text x="24" y="108" text-anchor="middle">${escapeHtml(label)}</text>
+          </svg>
+        </div>`;
+      }).join("");
+      return `<article class="chart-panel">
+        <h3>${escapeHtml(item.itemName)} <span class="muted">(${escapeHtml(item.unit)})</span></h3>
+        <div class="bar-chart">${bars}</div>
+      </article>`;
+    }).join("");
   }
 
   async function inventoryPage() {
-    const [items, movements] = await Promise.all([
+    const analyticsState = state.inventoryAnalytics;
+    const analyticsQuery = new URLSearchParams({
+      period: analyticsState.period,
+      anchor: analyticsState.anchor
+    });
+    if (analyticsState.itemIds.length) {
+      analyticsQuery.set("itemIds", analyticsState.itemIds.join(","));
+    }
+    const [items, movements, analytics] = await Promise.all([
       api("/inventory"),
-      state.user.role !== "cleaner" ? api("/inventory/movements?limit=20") : Promise.resolve([])
+      state.user.role !== "cleaner" ? api("/inventory/movements?limit=20") : Promise.resolve([]),
+      api(`/inventory/analytics?${analyticsQuery}`)
     ]);
+    const selectedIds = new Set(analyticsState.itemIds.map(String));
     const rows = items.map(item => `<tr>
       <td><span class="primary-cell">${escapeHtml(item.name)}</span><span class="secondary-cell">${escapeHtml(item.category)}</span></td>
       <td>${escapeHtml(item.quantity)} ${escapeHtml(item.unit)}</td>
@@ -353,15 +458,43 @@
         <div class="field"><label>Минимальный запас</label><input name="minQuantity" type="number" min="0" step="0.001" value="0" required></div>
         <div class="form-actions"><button class="button button-primary" type="submit">Добавить позицию</button></div>
       </form></div></details>` : "";
+    const productOptions = items.map(item => `<label class="product-option">
+      <input type="checkbox" name="itemIds" value="${escapeHtml(item.id)}" ${selectedIds.has(String(item.id)) ? "checked" : ""}>
+      <span>${escapeHtml(item.name)} <span class="muted">(${escapeHtml(item.unit)})</span></span>
+    </label>`).join("");
     const movementRows = movements.map(m => `<tr><td>${escapeHtml(dateTime(m.createdAt))}</td><td>${escapeHtml(m.itemName)}</td>
       <td class="${Number(m.delta) < 0 ? "low-stock" : ""}">${Number(m.delta) > 0 ? "+" : ""}${escapeHtml(m.delta)}</td>
       <td>${escapeHtml(m.reason)}</td><td>${escapeHtml(m.actorName || "Система")}</td></tr>`).join("");
-    return `${heading("Склад", "Остатки, минимальные запасы и журнал движения материалов.")}
+    return `${heading("Склад", "Остатки, аналитика расхода, минимальные запасы и журнал движений.")}
       ${createForm}
       <section class="table-panel"><div class="table-wrap"><table>
         <thead><tr><th>Позиция</th><th>Остаток</th><th>Минимум</th><th>Состояние</th>${state.user.role !== "cleaner" ? "<th>Корректировка</th>" : ""}</tr></thead>
         <tbody>${rows || `<tr><td colspan="5">${emptyState("Склад пуст", "Добавьте первую позицию инвентаря.")}</td></tr>`}</tbody>
       </table></div></section>
+      <section class="panel analytics-panel">
+        <h2>Аналитика расхода</h2>
+        <p class="muted small">Показываются все отрицательные движения: списания по заказам и со склада. Поступления не учитываются; разные единицы измерения отображаются отдельно.</p>
+        <form data-form="inventory-analytics" class="analytics-controls">
+          <div class="field"><label for="analytics-period">Период</label>
+            <select id="analytics-period" name="period">
+              <option value="day" ${analyticsState.period === "day" ? "selected" : ""}>День</option>
+              <option value="week" ${analyticsState.period === "week" ? "selected" : ""}>Неделя</option>
+              <option value="month" ${analyticsState.period === "month" ? "selected" : ""}>Месяц</option>
+              <option value="year" ${analyticsState.period === "year" ? "selected" : ""}>Год</option>
+            </select>
+          </div>
+          <div class="field"><label for="analytics-anchor">Дата внутри периода</label>
+            <input id="analytics-anchor" type="date" name="anchor" value="${escapeHtml(analyticsState.anchor)}" required>
+          </div>
+          <details class="analytics-product-picker">
+            <summary>Выбрать позиции (${analyticsState.itemIds.length ? analyticsState.itemIds.length : "все"})</summary>
+            <div class="product-options">${productOptions || '<span class="muted">Склад пока пуст.</span>'}</div>
+            <p class="field-help">Если ничего не выбрано, учитываются все позиции с расходом.</p>
+          </details>
+          <button class="button button-primary button-small" type="submit">Показать</button>
+        </form>
+        <div class="analytics-chart-grid">${renderInventoryAnalytics(analytics)}</div>
+      </section>
       ${state.user.role !== "cleaner" ? `<h2 class="section-title">Последние движения</h2>
         <section class="table-panel"><div class="table-wrap"><table><thead><tr><th>Дата</th><th>Позиция</th><th>Изменение</th><th>Причина</th><th>Пользователь</th></tr></thead><tbody>
         ${movementRows || `<tr><td colspan="5" class="muted">Движений пока нет</td></tr>`}</tbody></table></div></section>` : ""}`;
@@ -550,6 +683,21 @@
           notify("Расходник списан со склада");
           await renderView();
           break;
+        case "order-note":
+          await api(`/orders/${form.dataset.id}/notes`, { method: "POST", body: { content: values.content } });
+          notify("Примечание добавлено");
+          await loadOrderNotes(form.dataset.id, form.dataset.status);
+          break;
+        case "inventory-analytics": {
+          const formData = new FormData(form);
+          state.inventoryAnalytics = {
+            period: values.period,
+            anchor: values.anchor,
+            itemIds: formData.getAll("itemIds").map(Number).filter(Number.isFinite)
+          };
+          await renderView();
+          break;
+        }
         case "inventory-create":
           values.quantity = Number(values.quantity);
           values.minQuantity = Number(values.minQuantity);
@@ -647,6 +795,22 @@
           button.setAttribute("aria-pressed", String(show));
           break;
         }
+        case "client-view-active":
+          state.clientArchiveView = false;
+          await renderView();
+          break;
+        case "client-view-archived":
+          state.clientArchiveView = true;
+          await renderView();
+          break;
+        case "restore-client":
+          await api(`/clients/${button.dataset.id}/restore`, { method: "POST", body: {} });
+          notify("Карточка клиента восстановлена");
+          await renderView();
+          break;
+        case "load-order-notes":
+          await loadOrderNotes(button.dataset.id, button.dataset.status);
+          break;
         case "logout":
           await api("/auth/logout", { method: "POST", body: {} });
           showLogin("Вы вышли из системы.");
