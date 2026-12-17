@@ -1,18 +1,28 @@
 package ru.cleaning;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.Appender;
+import ch.qos.logback.core.ConsoleAppender;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.cleaning.api.ApiController;
 import ru.cleaning.api.ApiServer;
+import ru.cleaning.cli.AdminCli;
 import ru.cleaning.config.AppConfig;
 import ru.cleaning.db.Database;
 import ru.cleaning.security.PasswordHasher;
+import ru.cleaning.service.ApplicationServices;
 
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 
 public final class Main {
@@ -22,11 +32,26 @@ public final class Main {
         AppConfig config = new AppConfig();
         System.setProperty("LOG_DIR", config.logDirectory());
         Logger log = LoggerFactory.getLogger(Main.class);
+        boolean adminMode = args.length > 0 && args[0].equalsIgnoreCase("admin");
+        if (adminMode) configureCliLogging();
 
         Database database = new Database(config);
+        ApplicationServices services = new ApplicationServices(database, config);
+
+        if (adminMode) {
+            int exitCode;
+            try {
+                exitCode = new AdminCli(services).run(Arrays.copyOfRange(args, 1, args.length));
+            } finally {
+                database.close();
+            }
+            if (exitCode != 0) System.exit(exitCode);
+            return;
+        }
+
         bootstrapChiefExecutive(database, config);
 
-        ApiServer server = new ApiServer(config, new ApiController(database, config));
+        ApiServer server = new ApiServer(config, new ApiController(services));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Graceful shutdown requested");
             server.close();
@@ -107,6 +132,23 @@ public final class Main {
                 connection.setAutoCommit(true);
             }
         }
+    }
+
+    private static void configureCliLogging() {
+        LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+        context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).setLevel(Level.WARN);
+        detachConsoleAppender(context.getLogger("AUDIT"));
+        detachConsoleAppender(context.getLogger("SECURITY"));
+    }
+
+    private static void detachConsoleAppender(ch.qos.logback.classic.Logger logger) {
+        List<Appender<ILoggingEvent>> toDetach = new ArrayList<>();
+        var iterator = logger.iteratorForAppenders();
+        while (iterator.hasNext()) {
+            Appender<ILoggingEvent> appender = iterator.next();
+            if (appender instanceof ConsoleAppender<?>) toDetach.add(appender);
+        }
+        for (Appender<ILoggingEvent> appender : toDetach) logger.detachAppender(appender);
     }
 
     private static String generatePassword() {

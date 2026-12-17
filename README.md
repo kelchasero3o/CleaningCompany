@@ -13,6 +13,7 @@
 - На складе доступна гистограмма расхода за день, неделю, месяц или год с фильтром по позициям. Она учитывает все отрицательные движения — по заказам и из панели склада; положительные поступления исключены. Позиции с разными единицами измерения отображаются отдельно.
 - Показ/скрытие пароля на экранах регистрации и входа; подтверждение пароля при регистрации и смене; редактирование ФИО в профиле.
 - Серверные persistent-сессии в PostgreSQL с cookie, которая сохраняется после перезапуска браузера и отзывается при блокировке/сбросе пароля.
+- Консольное администрирование сервера CLI-командами (`admin help`, список пользователей, блокировка, сброс пароля, статистика, аудит).
 - Минималистичный адаптивный интерфейс; валидация данных на клиенте и на сервере.
 - OpenAPI-спецификация и Swagger UI: `https://localhost:8443/api-docs.html`.
 
@@ -56,7 +57,23 @@ docker compose down            # остановить сервис, сохран
 docker compose up --build -d   # повторный запуск после изменений
 ```
 
-Для штатного администрирования доступны команды Docker Compose, health endpoint и журналы в `./logs`. PostgreSQL не опубликован на внешний порт. API-сервер слушает отдельный порт внутри Docker-сети, а доступ клиентов идёт через HTTPS reverse proxy Nginx.
+Для штатного администрирования доступны CLI-команды сервера (см. раздел ниже), команды Docker Compose, health endpoint и журналы в `./logs`. PostgreSQL не опубликован на внешний порт. API-сервер слушает отдельный порт внутри Docker-сети, а доступ клиентов идёт через HTTPS reverse proxy Nginx.
+
+### Консольное администрирование (CLI)
+
+Сервер поддерживает административные подкоманды без запуска HTTP-сервера. В Docker они выполняются так:
+
+```sh
+docker compose exec api java -jar /app/app.jar admin help
+docker compose exec api java -jar /app/app.jar admin list-users
+docker compose exec api java -jar /app/app.jar admin block <username>
+docker compose exec api java -jar /app/app.jar admin unblock <username>
+docker compose exec api java -jar /app/app.jar admin reset-password <username>
+docker compose exec api java -jar /app/app.jar admin stats
+docker compose exec api java -jar /app/app.jar admin audit 20
+```
+
+`reset-password` выводит случайный временный пароль один раз и требует его смены при следующем входе; блокировка и сброс пароля отзывают активные сессии пользователя. Все административные действия записываются в `audit_event` и `logs/audit.log`. Вне Docker CLI запускается так: `java -Dconfig.file=server/config/application.properties -jar server/target/cleaning-service-1.0.0.jar admin help`.
 
 ## Конфигурация
 
@@ -89,7 +106,16 @@ Java REST API :8080 (JDK HttpServer, MVC-разделение)
 PostgreSQL
 ```
 
-Java-код не использует Spring. REST-обработчики выполняют роль контроллеров, бизнес-правила и проверки доступа отделены от SQL-подключений, PostgreSQL — модель хранения данных, HTML-клиент — представление. Схема создаётся версионируемыми миграциями Flyway.
+Java-код не использует Spring. Реализовано явное MVC-разделение серверной части:
+
+- `ru.cleaning.api` — транспорт и контроллеры: `ApiServer` принимает HTTP, `ApiController` маршрутизирует запросы, контроллеры по доменам (`AuthController`, `ClientController`, `OrderController`, `InventoryController`, `UserController`, `RoleRequestController`, `ReportController`) разбирают запросы, проверяют права/CSRF/Origin и формируют HTTP-ответы;
+- `ru.cleaning.service` — бизнес-правила, проверки доступа, транзакции и аудит (`AuthService`, `ClientService`, `OrderService`, `InventoryService`, `UserService`, `RoleRequestService`, `ReportService`, `AuditService`);
+- `ru.cleaning.repository` — доступ к данным и SQL-запросы через JDBC (`UserRepository`, `SessionRepository`, `OrderRepository`, `ClientRepository`, `InventoryRepository`, `RoleRequestRepository`, `AuditRepository`, `StatisticsRepository`);
+- `ru.cleaning.model` — доменные модели (`AuthUser`, `UserAccount`, `OrderSchedule` и др.);
+- `ru.cleaning.cli` — консольное администрирование (`AdminCli`);
+- `client/` — представление (HTML/CSS/JS), PostgreSQL и Flyway-миграции — хранение данных.
+
+Схема создаётся версионируемыми миграциями Flyway.
 
 Внешний интерфейс открывается по IP и порту Nginx; API вызывается с того же origin. Это упрощает cookie-сессии и исключает ненужный CORS. Java API работает как отдельный сервис на собственном порту во внутренней сети Docker.
 
@@ -148,5 +174,5 @@ Java-код не использует Spring. REST-обработчики вып
 
 - Таблицы создаются миграциями `server/src/main/resources/db/migration/V1__initial_schema.sql` и последующими версиями. Миграции V2 и V3 добавляют роль CEO, заявки на повышение и журнал примечаний к заказам, не удаляя существующие пользовательские данные.
 - Заказы сохраняют историю, клиенты архивируются вместо физического удаления.
-- Автотест проверки хеширования паролей расположен в `server/src/test/java`.
+- Автотесты хеширования паролей, валидации и CLI-команд расположены в `server/src/test/java` (`mvn test`).
 - База и загруженные данные хранятся в Docker volume `postgres_data`; команда `docker compose down` данные не удаляет.

@@ -3,6 +3,8 @@ package ru.cleaning.db;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.Flyway;
+import org.slf4j.LoggerFactory;
+import ru.cleaning.api.ApiException;
 import ru.cleaning.config.AppConfig;
 
 import javax.sql.DataSource;
@@ -42,6 +44,47 @@ public final class Database implements AutoCloseable {
 
     public DataSource dataSource() {
         return dataSource;
+    }
+
+    public <T> T withConnection(SqlWork<T> work) {
+        try (Connection connection = connection()) {
+            return work.run(connection);
+        } catch (SQLException e) {
+            throw databaseError(e);
+        }
+    }
+
+    public <T> T inTransaction(SqlWork<T> work) {
+        try (Connection connection = connection()) {
+            connection.setAutoCommit(false);
+            try {
+                T result = work.run(connection);
+                connection.commit();
+                return result;
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException ignored) {
+                    // Keep the original failure.
+                }
+                if (e instanceof RuntimeException runtime) throw runtime;
+                if (e instanceof SQLException sql) throw databaseError(sql);
+                throw new IllegalStateException(e);
+            } finally {
+                try {
+                    connection.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                    // The connection is returned to the pool after this block.
+                }
+            }
+        } catch (SQLException e) {
+            throw databaseError(e);
+        }
+    }
+
+    public ApiException databaseError(SQLException e) {
+        LoggerFactory.getLogger(Database.class).error("Database operation failed, sqlState={}", e.getSQLState(), e);
+        return new ApiException(500, "Ошибка при обработке данных");
     }
 
     @Override
