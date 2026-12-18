@@ -30,7 +30,7 @@ services:
       DB_USER: ${APP_DB_USER:-cleaning_app}
       DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
       DB_POOL_SIZE: 12
-      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-14}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
@@ -61,13 +61,8 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    environment:
-      SERVER_IP: ${SERVER_IP:-127.0.0.1}
     ports:
       - "${WEB_HTTP_PORT:-8080}:80"
-      - "${WEB_HTTPS_PORT:-8443}:443"
-    volumes:
-      - nginx_certs:/etc/nginx/certs
     depends_on:
       api:
         condition: service_healthy
@@ -75,7 +70,6 @@ services:
 
 volumes:
   postgres_data:
-  nginx_certs:
 
 networks:
   backend:

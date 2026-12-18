@@ -5,7 +5,7 @@ info:
   description: REST API для управления заказами, клиентами, пользователями и складом.
 servers:
   - url: /api
-    description: Текущий HTTPS origin
+    description: Текущий HTTP origin
 tags:
   - name: Auth
   - name: Orders
